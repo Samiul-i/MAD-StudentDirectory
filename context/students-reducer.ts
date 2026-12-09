@@ -15,8 +15,11 @@ export type StudentsAction =
     | { type: "REMOVE_STUDENT"; payload: string } // payload = student id
     | { type: "RESET" }
     // Week 7: LOAD replaces the entire list with the array hydrated
-    // from AsyncStorage. Dispatched once, on app startup.
-    | { type: "LOAD"; payload: Student[] };
+    // from storage / the API. Dispatched once, on startup or refresh.
+    | { type: "LOAD"; payload: Student[] }
+    // Week 8 Feature 2: replace the single student whose id matches
+    // the payload's id (used after a successful PATCH).
+    | { type: "UPDATE_STUDENT"; payload: Student };
 
 // ── Reducer function ─────────────────────────────────────
 // Takes current state + an action, returns the next state.
@@ -39,6 +42,10 @@ export function studentsReducer(state: StudentsState, action: StudentsAction): S
         // update, one render, no cascading saves from ADD_STUDENT loops.
         case "LOAD":
             return action.payload;
+
+        // Week 8 Feature 2: swap in the updated student, keep order.
+        case "UPDATE_STUDENT":
+            return state.map((s) => (s.id === action.payload.id ? action.payload : s));
 
         default:
             // Unknown action — return state unchanged

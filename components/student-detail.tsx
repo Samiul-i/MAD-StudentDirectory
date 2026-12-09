@@ -1,8 +1,11 @@
-// components/student-detail.tsx
+// components/student-detail.tsx — API version (Week 8)
 
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useState } from "react";
 import { useStudents } from "../context/students-context";
 import { Student } from "../data/students";
+import { api } from "../services/api";
+import { showAlert } from "../services/alert";
 
 interface StudentDetailProps {
     student: Student;
@@ -12,50 +15,132 @@ export default function StudentDetail({ student }: StudentDetailProps) {
     // Week 5: dispatch is available from the global context
     const { dispatch } = useStudents();
 
-    const removeStudent = () => {
-        dispatch({ type: "REMOVE_STUDENT", payload: student.id });
+    // Feature 1: the freshest copy of the student, fetched from
+    // GET /students/:id every time the detail card opens.
+    const [current, setCurrent] = useState<Student>(student);
+
+    // Feature 2: edit-bio mode state
+    const [editing, setEditing] = useState(false);
+    const [bioDraft, setBioDraft] = useState(student.bio);
+    const [saving, setSaving] = useState(false);
+
+    // Feature 1: refetch the student from the server when the card
+    // opens, so the card always shows fresh server data.
+    useEffect(() => {
+        let cancelled = false;
+        setCurrent(student); // instant placeholder, then the server copy
+        setBioDraft(student.bio);
+
+        api.get<Student>(`/students/${student.id}`)
+            .then(({ data }) => {
+                if (cancelled) return;
+                setCurrent(data);
+                setBioDraft(data.bio);
+                // Keep the context copy in sync with the server
+                dispatch({ type: "UPDATE_STUDENT", payload: data });
+            })
+            .catch(() => {
+                // 404 means the student was removed elsewhere — silently
+                // keep showing what we have; other errors are noise here.
+            });
+
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [student.id]);
+
+    // Week 8: DELETE on the server first, dispatch only after it confirms.
+    const removeStudent = async () => {
+        try {
+            await api.delete(`/students/${current.id}`);
+            // Only remove from context after the server confirms
+            dispatch({ type: "REMOVE_STUDENT", payload: current.id });
+        } catch {
+            showAlert("Error", "Could not remove student. Is the server running?");
+        }
     };
 
     // Ask for confirmation, then remove the student from the global list.
     // Alert.alert does nothing in the web browser, so on web we use the
     // browser's own confirm dialog instead.
     const handleRemove = () => {
-        const message = `Remove ${student.name} from the directory?`;
+        const message = `Remove ${current.name} from the directory?`;
 
         if (Platform.OS === "web") {
             if (window.confirm(message)) {
-                removeStudent();
+                void removeStudent();
             }
             return;
         }
 
         Alert.alert("Remove Student", message, [
             { text: "Cancel", style: "cancel" },
-            { text: "Remove", style: "destructive", onPress: removeStudent },
+            { text: "Remove", style: "destructive", onPress: () => void removeStudent() },
         ]);
+    };
+
+    // Feature 2: save the edited bio via PATCH /students/:id.
+    // Only the bio field is sent — the server merges it.
+    const handleSaveBio = async () => {
+        setSaving(true);
+        try {
+            const { data } = await api.patch<Student>(`/students/${current.id}`, { bio: bioDraft.trim() });
+            dispatch({ type: "UPDATE_STUDENT", payload: data });
+            setCurrent(data);
+            setEditing(false);
+        } catch {
+            showAlert("Error", "Could not update bio. Is the server running?");
+        } finally {
+            setSaving(false);
+        }
     };
 
     return (
         <View style={styles.card}>
             {/* Header row: name + department */}
-            <Text style={styles.name}>{student.name}</Text>
-            <Text style={styles.department}>{student.department}</Text>
-            <Text style={styles.idBadge}>ID: {student.studentId}</Text>
+            <Text style={styles.name}>{current.name}</Text>
+            <Text style={styles.department}>{current.department}</Text>
+            <Text style={styles.idBadge}>ID: {current.studentId}</Text>
             {/* Week 7 (optional): show city if recorded */}
-            {student.city && (
-                <Text style={styles.cityBadge}>📍 {student.city}</Text>
-            )}
+            {current.city && <Text style={styles.cityBadge}>📍 {current.city}</Text>}
 
             <View style={styles.divider} />
 
-            {/* Bio */}
+            {/* Bio — with Feature 2's edit mode */}
             <Text style={styles.sectionLabel}>About</Text>
-            <Text style={styles.bio}>{student.bio}</Text>
+            {editing ? (
+                <View>
+                    <TextInput
+                        style={styles.bioInput}
+                        value={bioDraft}
+                        onChangeText={setBioDraft}
+                        multiline
+                        placeholder="Update the bio..."
+                    />
+                    <View style={styles.editActions}>
+                        <Pressable style={styles.saveButton} onPress={() => void handleSaveBio()} disabled={saving}>
+                            <Text style={styles.saveButtonText}>{saving ? "Saving..." : "Save"}</Text>
+                        </Pressable>
+                        <Pressable style={styles.cancelButton} onPress={() => setEditing(false)} disabled={saving}>
+                            <Text style={styles.cancelButtonText}>Cancel</Text>
+                        </Pressable>
+                    </View>
+                </View>
+            ) : (
+                <View style={styles.bioRow}>
+                    <Text style={styles.bio}>{current.bio}</Text>
+                    {/* Feature 2: reveal the bio editor */}
+                    <Pressable style={styles.editBioButton} onPress={() => setEditing(true)}>
+                        <Text style={styles.editBioText}>Edit Bio</Text>
+                    </Pressable>
+                </View>
+            )}
 
             {/* Skills */}
             <Text style={styles.sectionLabel}>Skills</Text>
             <View style={styles.skillsRow}>
-                {student.skills.map((skill, index) => (
+                {current.skills.map((skill, index) => (
                     <View key={index} style={styles.skillBadge}>
                         <Text style={styles.skillText}>{skill}</Text>
                     </View>
@@ -117,11 +202,69 @@ const styles = StyleSheet.create({
         letterSpacing: 1,
         marginBottom: 6,
     },
+    bioRow: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+    },
     bio: {
+        flex: 1,
         fontSize: 13,
         color: "#64748B",
         lineHeight: 20,
         marginBottom: 14,
+    },
+    editBioButton: {
+        borderWidth: 1,
+        borderColor: "#0D9488",
+        borderRadius: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        marginLeft: 8,
+        marginTop: 2,
+    },
+    editBioText: {
+        color: "#0D9488",
+        fontSize: 12,
+        fontWeight: "700",
+    },
+    bioInput: {
+        borderWidth: 1,
+        borderColor: "#CBD5E1",
+        borderRadius: 8,
+        padding: 10,
+        fontSize: 13,
+        color: "#334155",
+        minHeight: 80,
+        textAlignVertical: "top",
+        marginBottom: 8,
+    },
+    editActions: {
+        flexDirection: "row",
+        gap: 8,
+        marginBottom: 14,
+    },
+    saveButton: {
+        backgroundColor: "#0D9488",
+        borderRadius: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+    },
+    saveButtonText: {
+        color: "#FFFFFF",
+        fontSize: 13,
+        fontWeight: "700",
+    },
+    cancelButton: {
+        borderWidth: 1,
+        borderColor: "#CBD5E1",
+        borderRadius: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+    },
+    cancelButtonText: {
+        color: "#64748B",
+        fontSize: 13,
+        fontWeight: "700",
     },
     skillsRow: {
         flexDirection: "row",

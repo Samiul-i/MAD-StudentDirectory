@@ -5,13 +5,15 @@ import StudentItem from "@/components/student-item";
 import { Student } from "@/data/students";
 import { SafeAreaView } from "react-native-safe-area-context";
 import SearchBar from "@/components/search-bar";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 // NEW: import the StudentDetail component to show student details when selected
 import StudentDetail from "@/components/student-detail";
 // NEW (Week 5): read the student list from the global context
 import { useStudents } from "@/context/students-context";
 // NEW (Week 6): custom debounce hook
 import { useDebounce } from "@/hooks/use-debounce";
+// Week 8: the shared axios instance for server-side search
+import { api } from "@/services/api";
 
 export default function HomeScreen() {
     // State 1: the current search query
@@ -33,7 +35,8 @@ export default function HomeScreen() {
 
     // Week 5: read students directly from the global context
     // Week 7: also read isLoading to gate rendering
-    const { students, isLoading } = useStudents();
+    // Week 8: error is set when the server is unreachable
+    const { students, isLoading, error } = useStudents();
 
     // NEW: State 2: the currently selected student (null = none selected)
     const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
@@ -49,26 +52,66 @@ export default function HomeScreen() {
     // detail panel closes on its own.
     const selected = students.find((s) => s.id === selectedStudent?.id) ?? null;
 
-    // Derived value: filter students based on query
-    // This is NOT state — it is computed from state.
-    // NEW (Week 6): useMemo. Only recomputes when students or debouncedQuery change.
-    // Tapping a student (setSelectedStudent) does NOT re-run this.
-    const filtered = useMemo(() => {
-        return students.filter((s) => {
-            return (
-                s.name.toLowerCase().includes(debouncedQuery.toLowerCase()) || // check if name matches query OR
-                s.department.toLowerCase().includes(debouncedQuery.toLowerCase()) // check if department matches query
-            );
-        });
-    }, [students, debouncedQuery]);
+    // ── Feature 3: server-side search ─────────────────────
+    // The search bar no longer filters the client-side list. When the
+    // user types, the debounced query is sent to the server as the ?q=
+    // query parameter and the SERVER filters the list before returning it.
+    //
+    // Trade-offs, client-side vs server-side filtering:
+    // - Client-side (Week 6): zero network traffic after the initial load,
+    //   instant results, but only filters data the app already has —
+    //   stale if other devices changed the list, and scales badly when
+    //   the dataset grows beyond what fits in memory.
+    // - Server-side (this): always filters the authoritative, up-to-date
+    //   data; the server can use a database index, so it scales to large
+    //   datasets; but every search costs a network round-trip, so results
+    //   lag by the request latency (which is why we debounce), and the
+    //   server is a single point of failure.
+    const [searchResults, setSearchResults] = useState<Student[]>([]);
 
-    // Week 7: loading guard. Placed AFTER all hooks and directly before
+    useEffect(() => {
+        // No query: show the full context list, no request needed
+        if (!debouncedQuery) {
+            setSearchResults([]);
+            return;
+        }
+
+        let cancelled = false;
+        api.get<Student[]>("/students", { params: { q: debouncedQuery } })
+            .then(({ data }) => {
+                if (!cancelled) setSearchResults(data);
+            })
+            .catch(() => {
+                // On failure keep showing the previous results; the main
+                // error guard only covers the initial load.
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [debouncedQuery]);
+
+    // What the FlatList renders: the server's filtered results while
+    // searching, otherwise the full context list.
+    const displayed = debouncedQuery ? searchResults : students;
+
+    // Week 7/8: loading guard. Placed AFTER all hooks and directly before
     // the final return, so hook order stays the same on every render.
-    // Prevents the default list flashing before the saved list appears.
     if (isLoading) {
         return (
             <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F0F4F8" }}>
                 <ActivityIndicator size="large" color="#0D9488" />
+                <Text style={{ marginTop: 12, color: "#64748B" }}>Loading students...</Text>
+            </View>
+        );
+    }
+
+    // Week 8: error state — the server is unreachable or crashed
+    if (error) {
+        return (
+            <View style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: 24, backgroundColor: "#F0F4F8" }}>
+                <Text style={{ fontSize: 18, fontWeight: "bold", color: "#EF4444" }}>Connection Error</Text>
+                <Text style={{ color: "#64748B", marginTop: 8, textAlign: "center" }}>{error}</Text>
             </View>
         );
     }
@@ -88,7 +131,7 @@ export default function HomeScreen() {
             <SearchBar ref={searchRef} value={query} onChangeText={setQuery} />
 
             <FlatList
-                data={filtered}
+                data={displayed}
                 keyExtractor={(item) => item.id}
                 // NEW: update the onPress handler to toggle selection and pass isSelected prop to StudentItem
                 // and the isSelected prop is used to conditionally style the selected student item in the list (e.g., highlight it)

@@ -5,6 +5,9 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { useStudents } from "../context/students-context";
 import { Student } from "../data/students";
+// Week 8: API access + web-safe alerts
+import { api } from "../services/api";
+import { showAlert } from "../services/alert";
 import FormField from "./form-field";
 // Week 7 (optional): location auto-fill
 import LocationField from "./location-field";
@@ -133,43 +136,47 @@ export default function AddStudentForm() {
     };
 
     // Submit effect
-    // Simulates a network request and dispatches the new student to the
-    // global context after a 1.5 second delay.
+    // Week 8: POSTs the new student to the server, then dispatches the
+    // student the SERVER sends back — it has the server-assigned id, so
+    // the context always reflects what the server actually stored.
     useEffect(() => {
         if (!submitTrigger) return;
 
-        // Simulate a 1.5 second network request
-        const timeoutId = setTimeout(() => {
-            const newStudent: Student = {
-                id: Date.now().toString(),
-                name: formData.name.trim(),
-                studentId: formData.studentId.trim(),
-                department: formData.department.trim(),
-                bio: formData.bio.trim(),
-                skills: formData.skillsText
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter((s) => s.length > 0),
-                avatarUrl: "https://i.pravatar.cc/150?u=" + Date.now(),
-                // Week 7 (optional): store the detected city if present
-                ...(formData.city ? { city: formData.city } : {}),
-            };
+        let cancelled = false; // set by the cleanup if the screen unmounts
 
-            setIsSubmitting(false);
-            setSubmitTrigger(false);
-            dispatch({ type: "ADD_STUDENT", payload: newStudent });
-            router.back();
-        }, 1500);
+        api.post<Student>("/students", {
+            name: formData.name.trim(),
+            studentId: formData.studentId.trim(),
+            department: formData.department.trim(),
+            bio: formData.bio.trim(),
+            skills: formData.skillsText
+                .split(",")
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0),
+            ...(formData.city ? { city: formData.city } : {}),
+        })
+            .then(({ data }) => {
+                if (cancelled) return;
+                // data is the student the server created, including its id
+                dispatch({ type: "ADD_STUDENT", payload: data });
+                router.back();
+            })
+            .catch(() => {
+                if (!cancelled) showAlert("Error", "Could not save student. Is the server running?");
+            })
+            .finally(() => {
+                if (cancelled) return;
+                setIsSubmitting(false);
+                setSubmitTrigger(false);
+            });
 
-        // Cleanup: if the component unmounts (user navigates away) before
-        // the timeout fires, cancel it. Without this, the callback would
-        // try to update state on an unmounted component.
+        // Cleanup: ignore the response if the user navigates away first
         return () => {
-            clearTimeout(timeoutId);
+            cancelled = true;
         };
     // The effect reads formData/dispatch at trigger time on purpose: it
     // must run once per submit, not on every keystroke, and the form is
-    // reset on submit, so the stale-closure risk is not a concern here.
+    // closed on submit, so the stale-closure risk is not a concern here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [submitTrigger]);
 
